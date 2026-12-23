@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { Api, ApiError, Engine, fresh, compareVersion, sortMachines, createPayload, groupRegions,
   flattenImages, regionalGpuOptions, availableDrivers, instanceDisplay, cloneSourceConfig, clonePayload, cloneDataReady, applyCloneFilters,
-  isGpuRunning, serverChanUrl, validateNew, canRemoveTask, removeTask, priceRange, matchesPrice } = require('../autodl-helper.user.js');
+  isGpuRunning, sendWechat, validateNew, canRemoveTask, removeTask, priceRange, matchesPrice } = require('../autodl-helper.user.js');
 const copy = x => JSON.parse(JSON.stringify(x));
 const GB = 1024 ** 3;
 const config = () => ({ gpus: ['RTX 4090D', 'RTX 4090'], regions: [{ name: '北京', signs: ['bj'] }, { name: '西北', signs: ['west'] }],
@@ -301,10 +301,27 @@ test('HTTP 500、解析失败和网络失败标记结果不确定', async () => 
     await assert.rejects(api.powerOn('a', 'account'), error => error.uncertain === true);
   }
 });
-test('Server酱兼容 Turbo 和 SC3，拒绝任意 URL 或注入内容', () => {
-  assert.equal(serverChanUrl('SCT123abc'), 'https://sctapi.ftqq.com/SCT123abc.send');
-  assert.equal(serverChanUrl('sctp123tabc'), 'https://123.push.ft07.com/send/sctp123tabc.send');
-  assert.throws(() => serverChanUrl('SCTabc/../../bad'));
+test('微信通知只向 PushPlus 固定地址发送 JSON，令牌不进入 URL', async () => {
+  await sendWechat('mock-token', '抢卡成功', '任务 A & B', req => {
+    assert.equal(req.url, 'https://www.pushplus.plus/send');
+    assert.equal(req.method, 'POST');
+    assert.equal(req.anonymous, true);
+    assert.equal(req.headers['Content-Type'], 'application/json');
+    assert.deepEqual(JSON.parse(req.data), { token: 'mock-token', title: '抢卡成功', content: '任务 A & B',
+      channel: 'wechat', template: 'markdown' });
+    req.onload({ status: 200, responseText: '{"code":200}' });
+  });
+});
+test('微信通知拒绝空令牌、旧密钥和 URL，处理业务、网络和响应错误', async () => {
+  for (const token of ['', 'SCT123abc', 'sctp123tabc', 'https://example.com']) {
+    await assert.rejects(sendWechat(token, '', '', () => assert.fail()), /PushPlus Token/);
+  }
+  for (const [reply, message] of [
+    [r => r.onload({ status: 500, responseText: '{"code":200}' }), /HTTP 500/],
+    [r => r.onload({ status: 200, responseText: '{"code":0}' }), /未受理/],
+    [r => r.onload({ status: 200, responseText: 'not json' }), /返回内容异常/],
+    [r => r.onerror(), /网络异常/], [r => r.ontimeout(), /超时/], [r => r.onabort(), /已取消/]
+  ]) await assert.rejects(sendWechat('mock-token', '', '', reply), message);
 });
 test('任务配置拒绝空镜像、非法数量和驱动版本', () => {
   assert.doesNotThrow(() => validateNew(config()));

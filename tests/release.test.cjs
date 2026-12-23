@@ -23,7 +23,8 @@ test('发布名称一致，沿用旧版命名空间、存储和默认通知', ()
   assert.equal(source.match(/^\/\/ @namespace\s+(\S+)$/m)[1], 'autodl-card-helper');
   assert.ok(source.includes("const KEY = 'autodl-helper-v1'"));
   assert.equal(fresh().version, 1);
-  assert.deepEqual(DEFAULT_SETTINGS, { intervalSeconds: 10, sound: false, desktop: true, serverChan: false, sendKey: '' });
+  assert.deepEqual(DEFAULT_SETTINGS, { intervalSeconds: 10, sound: false, desktop: true, pushPlus: false, pushPlusToken: '' });
+  assert.deepEqual([...source.matchAll(/^\/\/ @connect\s+(\S+)/gm)].map(m => m[1]), ['www.pushplus.plus']);
   const first = fresh(), second = fresh();
   first.settings.desktop = false; first.tasks.push({ id: 'local' });
   assert.equal(second.settings.desktop, true); assert.equal(second.tasks.length, 0);

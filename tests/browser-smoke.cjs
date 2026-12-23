@@ -12,11 +12,15 @@ const { VERSION, NAME, fresh } = require('../autodl-helper.user.js');
   const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || 'msedge' });
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
-    const errors = [], calls = [], notifications = [];
+    const errors = [], calls = [], notifications = [], pushes = [];
     let rows = [{ uuid: 'existing-1', name: '我的无卡实例', snapshot_gpu_alias_name: 'RTX 4090D', machine_id: 'original', region_sign: 'west1', expand_data_disk_size: 0, status: 'running', start_mode: 'non_gpu', req_gpu_amount: 1 },
       { uuid: 'shutdown-2', name: '已关机实例', snapshot_gpu_alias_name: 'A100-SXM4-80GB', status: 'shutdown', start_mode: 'gpu', req_gpu_amount: 2 }];
     let createCount = 0, cloneCount = 0;
     await context.exposeFunction('recordNotification', data => notifications.push(data));
+    await context.exposeFunction('pushWechat', data => {
+      pushes.push(data);
+      return pushes.length === 2 ? 500 : 200;
+    });
     await context.addInitScript(() => {
       localStorage.setItem('token', 'mock-token');
       localStorage.setItem('user', JSON.stringify({ id: 1 }));
@@ -26,7 +30,10 @@ const { VERSION, NAME, fresh } = require('../autodl-helper.user.js');
         if (event.key === `mock-gm-${key}`) listener();
       });
       window.GM_notification = data => window.recordNotification(data);
-      window.GM_xmlhttpRequest = () => { throw Error('此测试未启用 Server酱'); };
+      window.GM_xmlhttpRequest = async req => {
+        const code = await window.pushWechat(JSON.parse(req.data));
+        req.onload({ status: 200, responseText: JSON.stringify({ code }) });
+      };
     });
     await context.route('**/*', async route => {
       const request = route.request(), url = new URL(request.url()), body = request.postDataJSON();
@@ -80,7 +87,8 @@ const { VERSION, NAME, fresh } = require('../autodl-helper.user.js');
     const page = await context.newPage(); page.on('pageerror', e => errors.push(e.message));
     await page.clock.install();
     await page.goto('https://www.autodl.com/console/instance/list');
-    const state = fresh(); state.settings.sound = false;
+    const state = fresh();
+    state.settings = { intervalSeconds: 10, sound: false, desktop: true, serverChan: true, sendKey: 'SCTlegacy' };
     await page.evaluate(s => localStorage.setItem('mock-gm-autodl-helper-v1', JSON.stringify(s)), state);
     await page.addScriptTag({ content: script });
     const host = page.locator('#autodl-helper-host');
@@ -197,6 +205,25 @@ const { VERSION, NAME, fresh } = require('../autodl-helper.user.js');
     await page.locator('#autodl-helper-host').getByRole('button', { name: '设置', exact: true }).click();
     await page.screenshot({ path: path.join(__dirname, '../.research/ui-settings.png') });
     assert.equal(notifications.length, 3);
+    assert.equal(pushes.length, 0);
+    const wechat = host.getByLabel('启用 PushPlus 微信通知'), token = host.getByLabel('PushPlus Token', { exact: true });
+    assert.equal(await wechat.isChecked(), false);
+    assert.equal(await token.inputValue(), '');
+    await wechat.check();
+    await host.getByLabel('浏览器桌面通知').uncheck();
+    await host.getByRole('button', { name: '测试提醒' }).click();
+    await host.getByText('请填写有效的 PushPlus Token').waitFor();
+    await token.fill('  mock-wechat  ');
+    await host.getByRole('button', { name: '测试提醒' }).click();
+    await host.getByText('PushPlus 已受理，请查看微信').waitFor();
+    assert.equal(pushes[0].token, 'mock-wechat');
+    assert.match(pushes[0].title, /测试/);
+    await host.getByLabel('浏览器桌面通知').check();
+    await host.getByRole('button', { name: '保存设置' }).click();
+    await host.getByText('设置已保存').waitFor();
+    assert.equal(await token.inputValue(), '');
+    const readState = () => page.evaluate(() => window.GM_getValue('autodl-helper-v1'));
+    assert.equal((await readState()).settings.sendKey, undefined);
     // 从抢开机页面选择克隆，源实例先关机，新实例必须等数据盘完成。
     await page.locator('#autodl-helper-host').getByRole('button', { name: '抢开机', exact: true }).click();
     await page.clock.runFor(300);
@@ -231,6 +258,22 @@ const { VERSION, NAME, fresh } = require('../autodl-helper.user.js');
     await advance(11000);
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('mock-gm-autodl-helper-v1')).tasks.find(t => t.kind === 'clone')?.status === 'success');
     assert.equal(cloneCount, 1); assert.equal(notifications.length, 4);
+    await page.waitForFunction(() => window.GM_getValue('autodl-helper-v1').events.at(-1).wechatAttempts === 1);
+    assert.equal(pushes.length, 2);
+    assert.equal(pushes[1].token, 'mock-wechat');
+    assert.match(pushes[1].content, /cloned-1/);
+    await advance(11000);
+    assert.equal(pushes.length, 2);
+    await advance(125000);
+    await page.waitForFunction(() => !window.GM_getValue('autodl-helper-v1').events.at(-1).wechatPending);
+    assert.deepEqual(pushes[2], pushes[1]);
+    await advance(11000);
+    assert.equal(pushes.length, 3);
+    assert.equal(notifications.length, 4);
+    await host.getByRole('button', { name: '设置', exact: true }).click();
+    await wechat.uncheck();
+    await host.getByRole('button', { name: '保存设置' }).click();
+    await page.waitForFunction(() => window.GM_getValue('autodl-helper-v1').settings.pushPlusToken === '');
     // 两个页面同时接管一个尚未创建的任务，也只提交一次创建请求。
     await page.evaluate(() => {
       const key = 'mock-gm-autodl-helper-v1', s = JSON.parse(localStorage.getItem(key));

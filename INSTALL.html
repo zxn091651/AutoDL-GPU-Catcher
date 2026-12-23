@@ -1,19 +1,19 @@
 <!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AutoDL 抢卡脚本 v1.0.0 · 本地安装</title>
+<title>AutoDL 抢卡脚本 v1.1.0 · 本地安装</title>
 <style>body{font:16px/1.7 system-ui,'Microsoft YaHei',sans-serif;max-width:900px;margin:36px auto;padding:0 24px;color:#203047;background:#f5f8fc}main{padding:26px;background:white;border:1px solid #dce4ee;border-radius:14px}h1{font-size:25px}button{font:inherit;background:#225bd6;color:white;border:0;border-radius:8px;padding:10px 18px;cursor:pointer}textarea{width:100%;box-sizing:border-box;height:310px;font:12px/1.5 Consolas,monospace;padding:12px;border:1px solid #cbd6e3;border-radius:8px}a{color:#225bd6}.hint{color:#5b6c80}#status{min-height:28px}</style>
-<main><h1>AutoDL 抢卡脚本 <small>v1.0.0</small></h1>
+<main><h1>AutoDL 抢卡脚本 <small>v1.1.0</small></h1>
 <p>普通容器实例的 GPU 监控与自动开机脚本。此页面仅帮助复制安装代码，不登录账号，也不会创建实例。</p>
-<ol><li>点击下方按钮复制完整脚本。</li><li>打开油猴管理面板 → 编辑原脚本，或添加新脚本。</li><li>选中编辑器全部原代码，粘贴，再按 Ctrl+S 保存。</li><li>刷新 AutoDL 页面，核对面板标题版本为 v1.0.0。</li></ol>
+<ol><li>点击下方按钮复制完整脚本。</li><li>打开油猴管理面板 → 编辑原脚本，或添加新脚本。</li><li>选中编辑器全部原代码，粘贴，再按 Ctrl+S 保存。</li><li>刷新 AutoDL 页面，核对面板标题版本为 v1.1.0。</li></ol>
 <button id="copy" type="button">复制完整脚本</button><p id="status" role="status"></p>
 <textarea id="source" readonly aria-label="完整用户脚本">// ==UserScript==
 // @name         AutoDL 抢卡脚本
 // @namespace    autodl-card-helper
-// @version      1.0.0
-// @homepageURL  https://github.com/JuntaoTang/AutoDL-GPU-Catcher
-// @supportURL   https://github.com/JuntaoTang/AutoDL-GPU-Catcher/issues
+// @version      1.1.0
+// @homepageURL  https://github.com/zxn091651/AutoDL-GPU-Catcher
+// @supportURL   https://github.com/zxn091651/AutoDL-GPU-Catcher
 // @updateURL    none
-// @description  多实例抢开机、多任务抢新实例、刷新恢复和可选 Server酱通知
+// @description  多实例抢开机、多任务抢新实例、刷新恢复和可选 PushPlus 微信通知
 // @match        https://www.autodl.com/*
 // @run-at       document-idle
 // @grant        GM_getValue
@@ -21,19 +21,18 @@
 // @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
 // @grant        GM_notification
-// @connect      sctapi.ftqq.com
-// @connect      *.push.ft07.com
+// @connect      www.pushplus.plus
 // ==/UserScript==
 
 (function () {
   'use strict';
 
-  const VERSION = '1.0.0';
+  const VERSION = '1.1.0';
   const NAME = 'AutoDL 抢卡脚本';
   const KEY = 'autodl-helper-v1';
   const GiB = 1024 ** 3;
   const MIN_INTERVAL_SECONDS = 5;
-  const DEFAULT_SETTINGS = { intervalSeconds: 10, sound: false, desktop: true, serverChan: false, sendKey: '' };
+  const DEFAULT_SETTINGS = { intervalSeconds: 10, sound: false, desktop: true, pushPlus: false, pushPlusToken: '' };
   const active = t =&gt; t?.status === 'active';
   const awaitingReconciliation = t =&gt; t?.status === 'cancelled' &amp;&amp; !!t.intent;
   const monitored = t =&gt; active(t) || awaitingReconciliation(t);
@@ -271,7 +270,7 @@
       await this.patch(id, (t, s) =&gt; {
         t.status = 'success'; t.instanceUuid = instance.uuid; t.message = 'GPU 开机成功'; t.completedAt = this.now();
         s.events.push({ id: t.id, taskName: t.name, instanceUuid: instance.uuid, createdAt: this.now(),
-          desktop: false, sound: false, server: false, serverAttempts: 0, nextAt: 0 });
+          desktop: false, sound: false, wechatPending: !!s.settings.pushPlus, wechatAttempts: 0, nextAt: 0 });
         appendLog(s, this.now(), `${t.name}：GPU 开机成功 (${instance.uuid})`);
       });
     }
@@ -416,11 +415,27 @@
       for (const t of this.read().tasks.filter(monitored)) await this.step(t.id);
     }
   }
-  function serverChanUrl(key) {
-    if (/^SCT[A-Za-z0-9]+$/.test(key)) return `https://sctapi.ftqq.com/${key}.send`;
-    const match = key.match(/^sctp(\d+)t[A-Za-z0-9]+$/);
-    if (match) return `https://${match[1]}.push.ft07.com/send/${key}.send`;
-    throw new Error('SendKey 格式不正确，需要 SCT… 或 sctp…');
+  function validatePushPlusToken(token) {
+    if (!token || /[\s/:]/.test(token) || /^(SCT|sctp\d+t)/.test(token)) throw new Error('请填写有效的 PushPlus Token');
+    return token;
+  }
+  // 沿用 mcp-notify 的 pushplus_send_msg 微信渠道，将令牌放在 HTTPS 请求体中。
+  function sendWechat(token, title, content, request = GM_xmlhttpRequest) {
+    return new Promise((resolve, reject) =&gt; {
+      request({ method: 'POST', url: 'https://www.pushplus.plus/send', timeout: 15_000, anonymous: true,
+        headers: { 'Content-Type': 'application/json' },
+        data: JSON.stringify({ token: validatePushPlusToken(token), title, content, channel: 'wechat', template: 'markdown' }),
+        onload: res =&gt; {
+          if (res.status &lt; 200 || res.status &gt;= 300) return reject(new Error(`PushPlus 请求失败（HTTP ${res.status}）`));
+          let data;
+          try { data = JSON.parse(res.responseText); }
+          catch { return reject(new Error('PushPlus 返回内容异常')); }
+          if (data?.code === 200) resolve();
+          else reject(new Error('PushPlus 未受理，请检查 Token、微信绑定和发送额度'));
+        },
+        onerror: () =&gt; reject(new Error('PushPlus 网络异常')), ontimeout: () =&gt; reject(new Error('PushPlus 通知超时')),
+        onabort: () =&gt; reject(new Error('PushPlus 请求已取消')) });
+    });
   }
   function validateNew(c) {
     if (!c.gpus?.length || !c.regions?.length || !c.image?.uuid) throw new Error('请选择 GPU、地区和镜像');
@@ -441,7 +456,7 @@
   if (typeof module === 'object' &amp;&amp; module.exports) {
     module.exports = { VERSION, NAME, DEFAULT_SETTINGS, Api, ApiError, Engine, fresh, compareVersion, matchesMachine, sortMachines, createPayload,
       cloneSourceConfig, cloneTargetConfig, clonePayload, cloneDataReady, applyCloneFilters,
-      groupRegions, regionalGpuOptions, availableDrivers, instanceDisplay, flattenImages, isGpuRunning, serverChanUrl, validateNew, canRemoveTask, removeTask, priceRange, matchesPrice }; return;
+      groupRegions, regionalGpuOptions, availableDrivers, instanceDisplay, flattenImages, isGpuRunning, sendWechat, validateNew, canRemoveTask, removeTask, priceRange, matchesPrice }; return;
   }
   if (window.top !== window.self || document.getElementById('autodl-helper-host')) return;
 
@@ -476,18 +491,6 @@
       o.connect(gain); gain.connect(audio.destination); o.start(audio.currentTime + offset); o.stop(audio.currentTime + offset + 0.15);
     }
   }
-  function sendServer(key, title, desp) {
-    return new Promise((resolve, reject) =&gt; {
-      GM_xmlhttpRequest({ method: 'POST', url: serverChanUrl(key), timeout: 15_000, anonymous: true,
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        data: new URLSearchParams({ title, desp }).toString(),
-        onload: res =&gt; { try { const data = JSON.parse(res.responseText);
-          if (res.status &gt;= 200 &amp;&amp; res.status &lt; 300 &amp;&amp; (data.code === 0 || data.errno === 0)) resolve();
-          else reject(new Error('Server酱未接受通知，请检查 SendKey 和额度'));
-        } catch { reject(new Error('Server酱返回内容异常')); } },
-        onerror: () =&gt; reject(new Error('Server酱网络异常')), ontimeout: () =&gt; reject(new Error('Server酱通知超时')) });
-    });
-  }
   async function dispatchEvents() {
     for (const event of read().events) {
       const settings = read().settings;
@@ -503,13 +506,13 @@
         try { await beep(); await update(s =&gt; { const e = s.events.find(e =&gt; e.id === event.id); if (e) e.sound = true; }); }
         catch { /* 浏览器的自动播放限制不会影响抢卡；面板提醒用户解锁声音。 */ }
       }
-      if (!event.server &amp;&amp; settings.serverChan &amp;&amp; settings.sendKey &amp;&amp; event.nextAt &lt;= Date.now()) {
+      if (event.wechatPending &amp;&amp; settings.pushPlus &amp;&amp; event.nextAt &lt;= Date.now()) {
         try {
-          await sendServer(settings.sendKey, title, `${text}\n\n任务：${event.taskName}\n\n[查看实例](https://www.autodl.com/console/instance/list)`);
-          await update(s =&gt; { const e = s.events.find(e =&gt; e.id === event.id); if (e) { e.server = true; e.error = ''; } });
+          await sendWechat(settings.pushPlusToken, title, `${text}\n\n任务：${event.taskName}\n\n[查看实例](https://www.autodl.com/console/instance/list)`);
+          await update(s =&gt; { const e = s.events.find(e =&gt; e.id === event.id); if (e) { e.wechatPending = false; e.error = ''; } });
         } catch (error) {
           await update(s =&gt; { const e = s.events.find(e =&gt; e.id === event.id); if (e) {
-            e.serverAttempts++; e.nextAt = Date.now() + Math.min(3_600_000, 60_000 * 2 ** Math.min(e.serverAttempts, 6)); e.error = error.message;
+            e.wechatAttempts++; e.nextAt = Date.now() + Math.min(3_600_000, 60_000 * 2 ** Math.min(e.wechatAttempts, 6)); e.error = error.message;
           } });
         }
       }
@@ -641,7 +644,7 @@
         } });
       })));
       const event = s.events.find(e =&gt; e.id === t.id);
-      if (event?.error) card.append(el('div', { class: 'muted' }, `${event.error}；通知稍后重试`));
+      if (event?.wechatPending &amp;&amp; event.error) card.append(el('div', { class: 'muted' }, `${event.error}；通知稍后重试`));
       views.tasks.append(card);
     }
     const foreign = s.tasks.filter(t =&gt; t.account !== account &amp;&amp; active(t)).length;
@@ -965,24 +968,29 @@
   const interval = input('number', settings.intervalSeconds, { min: MIN_INTERVAL_SECONDS, step: 1 });
   const sound = input('checkbox', '', { checked: settings.sound });
   const desktop = input('checkbox', '', { checked: settings.desktop });
-  const server = input('checkbox', '', { checked: settings.serverChan });
-  const sendKey = input('password', settings.sendKey, { placeholder: '可选，填写 Server酱 SendKey', autocomplete: 'off' });
+  const wechat = input('checkbox', '', { checked: !!settings.pushPlus });
+  const tokenHint = saved =&gt; saved ? '已保存，留空沿用原 Token' : '填写 PushPlus 消息 Token';
+  const pushToken = input('password', '', { placeholder: tokenHint(settings.pushPlusToken), autocomplete: 'off' });
+  const currentToken = () =&gt; validatePushPlusToken(pushToken.value.trim() || read().settings.pushPlusToken);
   views.settings.append(section(null, '监控频率', '所有任务共用一个检查间隔。', label('全局检查间隔（秒，最小 5，默认 10）', interval)),
     section(null, '本地提醒', '首次点击“测试提醒”解锁声音；浏览器可能限制后台定时器和声音。',
       el('label', { class: 'check' }, sound, '提示音'), el('label', { class: 'check' }, desktop, '浏览器桌面通知')),
-    section(null, '微信通知 · 可选', 'SendKey 只保存在本机油猴存储中。请到 Server酱后台绑定微信推送渠道。',
-      el('label', { class: 'check' }, server, '启用 Server酱微信通知（可选）'), label('Server酱 SendKey', sendKey)),
+    section(null, '微信通知 · 可选', '在 PushPlus 绑定微信后填写 Token。抢卡成功时发送任务名和实例 ID。取消勾选并保存可清除本机令牌。',
+      el('label', { class: 'check' }, wechat, '启用 PushPlus 微信通知'), label('PushPlus Token', pushToken)),
     el('div', { class: 'bar' },
     button('保存设置', safeAction(async () =&gt; {
       const n = Number(interval.value); if (!Number.isInteger(n) || n &lt; MIN_INTERVAL_SECONDS) throw new Error(`检查间隔应为至少 ${MIN_INTERVAL_SECONDS} 秒的整数`);
-      if (server.checked) serverChanUrl(sendKey.value.trim());
-      await update(s =&gt; { s.settings = { intervalSeconds: n, sound: sound.checked, desktop: desktop.checked,
-        serverChan: server.checked, sendKey: sendKey.value.trim() }; }); notice('设置已保存');
+      const pushPlusToken = wechat.checked ? currentToken() : '';
+      await update(s =&gt; {
+        s.settings = { intervalSeconds: n, sound: sound.checked, desktop: desktop.checked, pushPlus: wechat.checked, pushPlusToken };
+        if (!wechat.checked) for (const event of s.events) event.wechatPending = false;
+      });
+      pushToken.value = ''; pushToken.placeholder = tokenHint(pushPlusToken); notice('设置已保存');
     }), 'primary'), button('测试提醒', safeAction(async () =&gt; {
       if (sound.checked) await beep();
       if (desktop.checked) GM_notification({ title: NAME, text: '测试提醒：通知已启用', timeout: 8000 });
-      if (server.checked) await sendServer(sendKey.value.trim(), `${NAME}测试`, 'Server酱可选通知已连接');
-      notice('测试提醒已发送');
+      if (wechat.checked) await sendWechat(currentToken(), `${NAME}测试`, '微信提醒已启用，抢卡成功后将在这里通知你。');
+      notice(wechat.checked ? 'PushPlus 已受理，请查看微信' : '测试提醒已发送');
     }))));
   show('tasks'); loop();
   if (session().token) { autoLoad('regions', loadRegions, 0); autoLoad('instances', loadInstances, 0); }

@@ -2,14 +2,14 @@
 
 [简体中文](README.md) | **English**
 
-![Version](https://img.shields.io/badge/version-1.0.0-2563eb)
+![Version](https://img.shields.io/badge/version-1.1.0-2563eb)
 
 A userscript that starts existing GPU instances or creates new ones when resources become available, then sends a desktop notification. Supports AutoDL standard container instances.
 
 ## Installation
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/) in Chrome or Edge.
-2. Click [Install userscript](https://raw.githubusercontent.com/JuntaoTang/AutoDL-GPU-Catcher/main/autodl-helper.user.js) and confirm installation in Tampermonkey.
+2. Click [Install userscript](https://raw.githubusercontent.com/zxn091651/AutoDL-GPU-Catcher/main/autodl-helper.user.js) and confirm installation in Tampermonkey.
 3. Sign in to the [AutoDL console](https://www.autodl.com/console/instance/list), refresh the page, and click **AutoDL 抢卡** in the bottom-right corner.
 
 If step 2 only shows source code, copy all of it, open the Tampermonkey dashboard, create a new script, replace the default code, and press **Ctrl+S**. To update an existing installation, edit its original entry.
@@ -26,8 +26,12 @@ If the button does not appear, enable **Allow user scripts** or **Developer mode
 
 Desktop notifications are enabled by default. Use **设置 → 测试提醒** to test them. Keep the browser running and the computer awake. Tasks resume after refreshing the page.
 
+For optional WeChat alerts, link WeChat at [PushPlus](https://www.pushplus.plus/) and create a message token or use your existing [mcp-notify](https://github.com/aahl/mcp-notify) `PUSH_PLUS_TOKEN`. In **设置**, check **启用 PushPlus 微信通知**, enter the token, click **保存设置**, then **测试提醒**. Allow access to `www.pushplus.plus` if prompted.
+
+The userscript calls PushPlus directly over HTTPS without an MCP server. It stores the token in Tampermonkey and sends the task name, instance ID and console link on new successes. Uncheck the option and save to clear the token. Old ServerChan keys are ignored.
+
 Starting a task authorizes automatic instance operations and normal platform charges. Instances continue to incur charges after a task succeeds. Cancelling a task does not shut down an instance that has already been created.
 
 ## Acknowledgements
 
-Based on [Fo-OLLL/autodl-card-helper](https://github.com/Fo-OLLL/autodl-card-helper). Thanks to the original author for the implementation.
+Forked from [JuntaoTang/AutoDL-GPU-Catcher](https://github.com/JuntaoTang/AutoDL-GPU-Catcher), based on [Fo-OLLL/autodl-card-helper](https://github.com/Fo-OLLL/autodl-card-helper).
